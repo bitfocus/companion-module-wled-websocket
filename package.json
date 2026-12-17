@@ -1,6 +1,6 @@
 {
 	"name": "wled-websocket",
-	"version": "2.0.0-beta.1",
+	"version": "1.0.4",
 	"main": "src/main.js",
 	"type": "module",
 	"scripts": {

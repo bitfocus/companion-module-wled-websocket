@@ -5,7 +5,7 @@
 	"name": "wled-websocket",
 	"shortname": "wled",
 	"description": "Module for controlling WLED devices",
-	"version": "0.0.0",
+	"version": "1.0.4",
 	"license": "MIT",
 	"repository": "git+https://github.com/bitfocus/companion-module-wled-websocket.git",
 	"bugs": "https://github.com/bitfocus/companion-module-wled-websocket/issues",
@@ -19,7 +19,9 @@
 			"email": "ematson5897@gmail.com"
 		}
 	],
-	"legacyIds": ["wled-ws"],
+	"legacyIds": [
+		"wled-ws"
+	],
 	"runtime": {
 		"type": "node22",
 		"api": "nodejs-ipc",
@@ -27,8 +29,12 @@
 		"entrypoint": "../src/main.js"
 	},
 	"manufacturer": "WLED",
-	"products": ["WLED"],
-	"keywords": ["WLED"],
+	"products": [
+		"WLED"
+	],
+	"keywords": [
+		"WLED"
+	],
 	"bonjourQueries": {
 		"bonjourHost": {
 			"type": "wled",
