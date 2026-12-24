@@ -12,6 +12,8 @@ const HEARTBEAT_INTERVAL = 5000
 const HEARTBEAT_MAX_MISSED = 3
 // Timeout for the HTTP requests that load effect, palette and preset names
 const HTTP_TIMEOUT = 5000
+// Give up on a connection attempt that gets no answer after this long, so a new one is made
+const CONNECT_TIMEOUT = 10000
 
 export const UpgradeScripts = upgradeScripts
 
@@ -42,6 +44,8 @@ function parseEffectSliders(fxdata, effectId) {
 }
 
 export default class WLEDInstance extends InstanceBase {
+	static TIMING = { connect: CONNECT_TIMEOUT, heartbeat: HEARTBEAT_INTERVAL }
+
 	isInitialized = false
 
 	async init(config) {
@@ -134,7 +138,7 @@ export default class WLEDInstance extends InstanceBase {
 
 		let ws
 		try {
-			ws = new WebSocket('ws://' + this.getHost() + '/ws')
+			ws = new WebSocket('ws://' + this.getHost() + '/ws', { handshakeTimeout: WLEDInstance.TIMING.connect })
 		} catch (e) {
 			this.updateStatus(InstanceStatus.BadConfig, `Invalid IP address: ${e.message}`)
 			return
@@ -157,7 +161,7 @@ export default class WLEDInstance extends InstanceBase {
 				}
 				ws.missedPongs++
 				ws.ping()
-			}, HEARTBEAT_INTERVAL)
+			}, WLEDInstance.TIMING.heartbeat)
 
 			if (this.config.polling && this.config.interval > 0) {
 				this.polling_timer = setInterval(() => {

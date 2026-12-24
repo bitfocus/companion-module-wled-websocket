@@ -37,6 +37,11 @@ function expression(value) {
 	return { isExpression: true, value }
 }
 
+// The options of a brightness action that sets or changes the brightness by a percentage
+function brightness(mode, percent) {
+	return { mode, unit: 'percent', targetPercent: percent, targetBrightness: 127, allowOff: false }
+}
+
 // Builds the ready-made buttons. Most are fixed; the preset and segment groups are templates whose
 // values come from the WLED (like the Videohub module's inputs and outputs), so this is called again
 // whenever the presets or segments change.
@@ -49,20 +54,20 @@ export function setupPresets(instance) {
 	presets.power_toggle = {
 		type: 'simple',
 		name: 'Power toggle',
-		style: style(`Power\\n${v('brightness')}`),
+		style: style(`Power\\n${v('brightness_percent')}%`),
 		steps: [{ down: [{ actionId: 'setState', options: { selectedState: 2 } }], up: [] }],
 		feedbacks: [{ feedbackId: 'powerState', options: {}, style: { bgcolor: green, color: white } }],
 	}
 	presets.brightness_dial = {
 		type: 'simple',
 		name: 'Brightness dial (turn to dim, press to toggle power)',
-		style: style(`Bright\\n${v('brightness')}`),
+		style: style(`Bright\\n${v('brightness_percent')}%`),
 		steps: [
 			{
 				down: [{ actionId: 'setState', options: { selectedState: 2 } }],
 				up: [],
-				rotate_left: [{ actionId: 'setBrightness', options: { mode: 'dec', targetBrightness: 10, allowOff: false } }],
-				rotate_right: [{ actionId: 'setBrightness', options: { mode: 'inc', targetBrightness: 10, allowOff: false } }],
+				rotate_left: [{ actionId: 'setBrightness', options: brightness('dec', 5) }],
+				rotate_right: [{ actionId: 'setBrightness', options: brightness('inc', 5) }],
 			},
 		],
 		feedbacks: [{ feedbackId: 'powerState', options: {}, style: { bgcolor: green, color: white } }],
@@ -78,7 +83,7 @@ export function setupPresets(instance) {
 					down: [
 						{
 							actionId: 'setBrightness',
-							options: { mode: 'set', targetBrightness: Math.round((percent / 100) * 255), allowOff: false },
+							options: brightness('set', percent),
 						},
 					],
 					up: [],
@@ -181,7 +186,7 @@ export function setupPresets(instance) {
 	presets.segment_brightness_dial = {
 		type: 'simple',
 		name: 'Segment brightness dial (turn to dim, press to toggle)',
-		style: style(`${segmentName}\\n${v('segment_$(local:segment)_brightness')}`),
+		style: style(`${segmentName}\\n${v('segment_$(local:segment)_brightness_percent')}%`),
 		localVariables: segmentVariable,
 		steps: [
 			{
@@ -190,13 +195,13 @@ export function setupPresets(instance) {
 				rotate_left: [
 					{
 						actionId: 'setSegBrightness',
-						options: { selectedSegment: segment, mode: 'dec', targetBrightness: 10, allowOff: false },
+						options: { selectedSegment: segment, ...brightness('dec', 5) },
 					},
 				],
 				rotate_right: [
 					{
 						actionId: 'setSegBrightness',
-						options: { selectedSegment: segment, mode: 'inc', targetBrightness: 10, allowOff: false },
+						options: { selectedSegment: segment, ...brightness('inc', 5) },
 					},
 				],
 			},

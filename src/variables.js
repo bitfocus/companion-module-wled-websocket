@@ -2,6 +2,7 @@ export function setupVariables(instance) {
 	let variables = [
 		{ variableId: 'power', name: 'Global Power' },
 		{ variableId: 'brightness', name: 'Global Brightness' },
+		{ variableId: 'brightness_percent', name: 'Global Brightness (%)' },
 		{ variableId: 'preset', name: 'Current Preset' },
 		{ variableId: 'preset_name', name: 'Current Preset Name' },
 		{ variableId: 'playlist', name: 'Current Playlist' },
@@ -31,6 +32,7 @@ export function setupVariables(instance) {
 			{ variableId: `segment_${i + 1}_name`, name: `Segment ${i + 1} Name` },
 			{ variableId: `segment_${i + 1}_power`, name: `Segment ${i + 1} Power` },
 			{ variableId: `segment_${i + 1}_brightness`, name: `Segment ${i + 1} Brightness` },
+			{ variableId: `segment_${i + 1}_brightness_percent`, name: `Segment ${i + 1} Brightness (%)` },
 			{ variableId: `segment_${i + 1}_color`, name: `Segment ${i + 1} Color` },
 			{ variableId: `segment_${i + 1}_cct`, name: `Segment ${i + 1} Color Temperature` },
 			{ variableId: `segment_${i + 1}_freeze`, name: `Segment ${i + 1} Freeze` },
@@ -71,11 +73,18 @@ function primaryColorHex(col) {
 	)
 }
 
+// Converts a 0-255 brightness to a whole percentage. Only 0 is 0%, so lights that are on never show as 0%.
+function brightnessPercent(bri) {
+	if (typeof bri !== 'number') return 'unknown'
+	return bri > 0 ? Math.max(1, Math.round((bri / 255) * 100)) : 0
+}
+
 export function parseWLEDVariables(instance, data) {
 	let variables = {}
 	if (data.state != null) {
 		variables['power'] = data.state.on ?? 'unknown'
 		variables['brightness'] = data.state.bri ?? 'unknown'
+		variables['brightness_percent'] = brightnessPercent(data.state.bri)
 		variables['preset'] = data.state.ps == -1 ? 'none' : (data.state.ps ?? 'unknown')
 		variables['preset_name'] = data.state.ps == -1 ? 'none' : (instance.presets[data.state.ps] ?? 'unknown')
 		for (const [id, name] of Object.entries(instance.presets)) {
@@ -96,6 +105,7 @@ export function parseWLEDVariables(instance, data) {
 				variables[`segment_${i + 1}_name`] = data.state.seg[i]?.n ?? `Segment ${i + 1}`
 				variables[`segment_${i + 1}_power`] = data.state.seg[i]?.on ?? 'unknown'
 				variables[`segment_${i + 1}_brightness`] = data.state.seg[i]?.bri ?? 'unknown'
+				variables[`segment_${i + 1}_brightness_percent`] = brightnessPercent(data.state.seg[i]?.bri)
 				variables[`segment_${i + 1}_color`] = primaryColorHex(data.state.seg[i]?.col) ?? 'unknown'
 				variables[`segment_${i + 1}_cct`] = data.state.seg[i]?.cct ?? 'unknown'
 				variables[`segment_${i + 1}_freeze`] = data.state.seg[i]?.frz ?? 'unknown'

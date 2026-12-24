@@ -31,9 +31,13 @@ Pick your WLED controller from the **WLED device** list, which shows WLED contro
 
 Segments are listed by their WLED name when they have one. When you use an expression for a Segment option, the first segment is 0.
 
+Brightness can be given as a percentage or as WLED's own 0-255 value: choose which with the **Unit** option. Buttons made before this option existed keep using 0-255.
+
 Increasing and decreasing brightness stops at 1 so the lights stay on, unless "Allow dimming to off" is checked. On a rotary encoder, use Increase on the right turn and Decrease on the left turn.
 
 Effect, palette and preset names are loaded from the WLED over HTTP when the module connects. Preset names reload automatically when presets are saved on the WLED.
+
+WLED identifies effects by number, and so do your buttons. If you update a controller from WLED 0.15 to 16, check any buttons that use **Meteor Smooth** (77): WLED 16 removed it and gave its number to a different effect, Copy Segment. Use Meteor (76) instead.
 
 ### Ready-made buttons
 
@@ -68,7 +72,8 @@ The preset and segment buttons follow the WLED: when you save, rename or delete 
 The examples use `wled`, the default connection label; if you gave the connection another label, use that instead.
 
 - `$(wled:power)` - Global Power
-- `$(wled:brightness)` - Global Brightness
+- `$(wled:brightness)` - Global Brightness (0-255)
+- `$(wled:brightness_percent)` - Global Brightness as a percentage
 - `$(wled:preset)` - Current Preset
 - `$(wled:preset_name)` - Current Preset Name
 - `$(wled:preset_N_name)` - Name of saved preset N (e.g. `$(wled:preset_3_name)`)
@@ -93,7 +98,8 @@ For each segment (replace X with segment number, starting at 1):
 
 - `$(wled:segment_X_name)` - Segment X Name (its WLED name, or "Segment X")
 - `$(wled:segment_X_power)` - Segment X Power
-- `$(wled:segment_X_brightness)` - Segment X Brightness
+- `$(wled:segment_X_brightness)` - Segment X Brightness (0-255)
+- `$(wled:segment_X_brightness_percent)` - Segment X Brightness as a percentage
 - `$(wled:segment_X_color)` - Segment X Color (primary color as #RRGGBB)
 - `$(wled:segment_X_cct)` - Segment X Color Temperature (0 = warm, 255 = cold)
 - `$(wled:segment_X_freeze)`, `…_reverse`, `…_mirror` - Segment X options
