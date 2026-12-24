@@ -4,7 +4,12 @@ import http from 'node:http'
 import { once } from 'node:events'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { WebSocketServer } from 'ws'
-import WLEDInstance, { UpgradeScripts } from '../src/main.js'
+import {
+	Module as WLEDInstance,
+	assertDefinitionsAreValid,
+	startModule,
+	upgradeScripts as UpgradeScripts,
+} from './companion-host.mjs'
 
 const cleanups = []
 afterEach(async () => {
@@ -205,4 +210,44 @@ test('ready-made buttons give every option their actions need', async () => {
 			assert.deepEqual(Object.keys(options).sort(), expected, `${id}: ${actionId}`)
 		}
 	}
+})
+
+// Start the module as Companion does
+async function startSaved(config = {}, upgradeIndex) {
+	const wled = await fakeWled()
+	const t = await startModule({ config: { targetIp: wled.host, reconnect: false, ...config }, upgradeIndex })
+	cleanups.push(() => t.destroy())
+	await waitFor(() => t.variables.preset_name === 'Warm' && t.variables.segment_2_effect_name === 'Blink', 'the state')
+	const check = async (run, expected, label) => {
+		const count = wled.received.length
+		await run()
+		await waitFor(() => wled.received.length > count, 'the command')
+		assert.deepEqual(wled.received.at(-1), expected, label)
+	}
+	return { check, t, wled }
+}
+
+test('Companion accepts every default and preset', async () => {
+	const { t } = await startSaved({ polling: false, interval: 1000 })
+	await assertDefinitionsAreValid(t)
+})
+
+test('a config from the first version still connects', async () => {
+	const { t } = await startSaved({}, -1)
+	assert.equal(t.status(), 'ok')
+	assert.equal(t.config.interval, 1000)
+})
+
+test('buttons saved by older versions do the same as before in Companion', async () => {
+	const { check, t } = await startSaved({ polling: false, interval: 1000 })
+	const saved = (actionId, options, expected, context) =>
+		check(() => t.runSaved(actionId, options, context), expected, `${actionId} ${JSON.stringify(options)}`)
+	await saved('setBrightness', { targetBrightness: 200 }, { bri: 200 })
+	await saved('setSegBrightness', { selectedSegment: 0, targetBrightness: 80 }, { seg: { id: 0, bri: 80 } })
+	const step = { mode: 'dec', targetBrightness: 9, allowOff: true }
+	await saved('setBrightness', step, { bri: '0~255~-9' }, { upgradeIndex: 3 })
+	const level = { isExpression: true, value: '$(custom:level)' }
+	await saved('setBrightness', { targetBrightness: level }, { bri: 64 }, { expressions: { [level.value]: 64 } })
+	const color = { selectedSegment: 0, red: 255, green: 128, blue: 0 }
+	await saved('setSegColor', color, { seg: { id: 0, col: [[255, 128, 0]] } })
 })
