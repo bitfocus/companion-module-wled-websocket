@@ -10,6 +10,7 @@ import {
 	startModule,
 	upgradeScripts as UpgradeScripts,
 } from './companion-host.mjs'
+import { badNetwork } from './bad-network.mjs'
 
 const cleanups = []
 afterEach(async () => {
@@ -250,4 +251,29 @@ test('buttons saved by older versions do the same as before in Companion', async
 	await saved('setBrightness', { targetBrightness: level }, { bri: 64 }, { expressions: { [level.value]: 64 } })
 	const color = { selectedSegment: 0, red: 255, green: 128, blue: 0 }
 	await saved('setSegColor', color, { seg: { id: 0, col: [[255, 128, 0]] } })
+})
+
+test('recovers after the network fails without closing the connection', async () => {
+	const timing = { ...WLEDInstance.TIMING }
+	Object.assign(WLEDInstance.TIMING, { connect: 300, heartbeat: 100 })
+	cleanups.push(() => Object.assign(WLEDInstance.TIMING, timing))
+	const wled = await fakeWled()
+	const network = await badNetwork(Number(wled.host.split(':')[1]))
+	cleanups.push(() => network.close())
+	const targetIp = `127.0.0.1:${network.port}`
+	const t = await startModule({ config: { targetIp, reconnect: true, polling: false, interval: 1000 } })
+	cleanups.push(() => t.destroy())
+	await waitFor(() => t.variables.brightness === 128, 'the first state')
+	network.freeze()
+	wled.message.state.bri = 200
+	await waitFor(() => t.status() === 'disconnected', 'the outage')
+	// The next attempt, 5 seconds later, connects but gets no answer
+	const isStuck = () => t.statuses.at(-1).status === 'connecting'
+	for (let i = 0; i < 3 && !isStuck(); i++) await waitFor(isStuck, 'an attempt').catch(() => {})
+	assert.ok(isStuck())
+	await waitFor(() => t.status() === 'disconnected', 'the attempt to be given up')
+	network.restore()
+	for (let i = 0; i < 3 && t.status() !== 'ok'; i++)
+		await waitFor(() => t.status() === 'ok', 'recovery').catch(() => {})
+	await waitFor(() => t.variables.brightness === 200, 'the new state')
 })
