@@ -28,14 +28,36 @@ const brightnessOptions = [
 		],
 	},
 	{
+		type: 'dropdown',
+		label: 'Unit',
+		id: 'unit',
+		default: 'percent',
+		disableAutoExpression: true,
+		choices: [
+			{ id: 'percent', label: 'Percent (0-100)' },
+			{ id: 'raw', label: 'WLED value (0-255)' },
+		],
+	},
+	{
 		type: 'number',
-		label: 'Brightness',
+		label: 'Brightness (%)',
+		id: 'targetPercent',
+		default: 50,
+		min: 0,
+		max: 100,
+		clampValues: true,
+		isVisibleExpression: `$(options:unit) == 'percent'`,
+	},
+	{
+		type: 'number',
+		label: 'Brightness (0-255)',
 		id: 'targetBrightness',
 		default: 127,
 		min: 0,
 		max: 255,
 		clampValues: true,
 		asInteger: true,
+		isVisibleExpression: `$(options:unit) == 'raw'`,
 	},
 	{
 		type: 'checkbox',
@@ -50,8 +72,11 @@ const brightnessOptions = [
 // Builds the WLED brightness value. Relative changes use WLED's "min~max~step" syntax,
 // so the device clamps the result instead of us relying on possibly stale cached state.
 function brightnessValue(instance, options) {
-	const value = numberOption(instance, options.targetBrightness, 'brightness')
+	const percent = options.unit === 'percent'
+	let value = numberOption(instance, percent ? options.targetPercent : options.targetBrightness, 'brightness')
 	if (value === undefined) return undefined
+	// Anything above 0% is at least 1, so a very low percentage doesn't turn the lights off
+	if (percent && value > 0) value = Math.max(1, Math.round((value / 100) * 255))
 	if (options.mode === 'inc' || options.mode === 'dec') {
 		if (!value) return undefined
 		const min = options.mode === 'dec' && options.allowOff ? 0 : 1

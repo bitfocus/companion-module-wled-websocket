@@ -1,0 +1,208 @@
+import { test, afterEach } from 'node:test'
+import assert from 'node:assert/strict'
+import http from 'node:http'
+import { once } from 'node:events'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { WebSocketServer } from 'ws'
+import WLEDInstance, { UpgradeScripts } from '../src/main.js'
+
+const cleanups = []
+afterEach(async () => {
+	while (cleanups.length) await cleanups.pop()()
+})
+
+async function waitFor(check, message) {
+	for (let i = 0; i < 300; i++) {
+		if (check()) return
+		await sleep(10)
+	}
+	assert.fail(`Timed out waiting for ${message}`)
+}
+
+// A fake WLED serving the HTTP name lists and the /ws socket
+async function fakeWled() {
+	const wled = { received: [], sockets: [] }
+	wled.message = {
+		state: {
+			on: true,
+			bri: 128,
+			ps: 1,
+			pl: -1,
+			lor: 0,
+			transition: 7,
+			seg: [
+				{ id: 0, on: true, bri: 255, fx: 0, pal: 0, col: [[255, 0, 0]] },
+				{ id: 2, on: true, bri: 1, fx: 1, pal: 0, col: [[0, 0, 255]] },
+			],
+		},
+		info: { ver: '16.0.1', fs: { pmt: 1 } },
+	}
+	const files = {
+		'/json/eff': ['Solid', 'Blink'],
+		'/json/pal': ['Default'],
+		'/json/fxdata': ['', '!,Duty cycle'],
+		'/presets.json': { 0: {}, 1: { n: 'Warm' }, 4: { n: 'Party' } },
+	}
+	const server = http.createServer((request, response) => {
+		response.statusCode = files[request.url] ? 200 : 404
+		response.end(JSON.stringify(files[request.url] ?? {}))
+	})
+	const wss = new WebSocketServer({ server, path: '/ws' })
+	wss.on('connection', (socket) => {
+		wled.sockets.push(socket)
+		socket.on('message', (data) => wled.received.push(JSON.parse(data)))
+		socket.send(JSON.stringify(wled.message))
+	})
+	server.listen(0, '127.0.0.1')
+	await once(server, 'listening')
+	wled.host = `127.0.0.1:${server.address().port}`
+	cleanups.push(() => {
+		wled.sockets.forEach((socket) => socket.terminate())
+		wss.close()
+		server.closeAllConnections()
+		server.close()
+	})
+	return wled
+}
+
+// Construct the instance the way Companion's host does, recording what it reports
+async function connect(wled) {
+	const t = { statuses: [], variables: {}, logs: [] }
+	t.instance = new WLEDInstance({
+		_isInstanceContext: true,
+		id: 'test',
+		label: 'wled',
+		updateStatus: (status) => t.statuses.push(status),
+		setActionDefinitions: (definitions) => (t.actions = definitions),
+		setFeedbackDefinitions: (definitions) => (t.feedbacks = definitions),
+		setVariableDefinitions: (definitions) => (t.variableDefinitions = definitions),
+		setVariableValues: (values) => Object.assign(t.variables, values),
+		getVariableValue: (id) => t.variables[id],
+		setPresetDefinitions: (structure, presets) => Object.assign(t, { structure, presets }),
+		checkAllFeedbacks: () => {},
+		checkFeedbacks: () => {},
+	})
+	t.instance.log = (level, message) => t.logs.push({ level, message })
+	cleanups.push(() => t.instance.destroy())
+	await t.instance.init({ targetIp: wled.host, reconnect: false, polling: false, interval: 1000 })
+	await waitFor(() => t.variables.preset_name === 'Warm' && t.instance.effects.length > 0, 'the first state and names')
+	// Run an action and return what the WLED received
+	t.run = async (actionId, options) => {
+		const count = wled.received.length
+		await t.actions[actionId].callback({ actionId, options })
+		await waitFor(() => wled.received.length > count, 'the command')
+		return wled.received.at(-1)
+	}
+	return t
+}
+
+const defaults = { mode: 'set', unit: 'percent', targetPercent: 50, targetBrightness: 127, allowOff: false }
+
+test('connects and loads the state and names', async () => {
+	const t = await connect(await fakeWled())
+	assert.equal(t.statuses.at(-1), 'ok')
+	assert.equal(t.variables.segment_2_effect_name, 'Blink')
+	assert.deepEqual(t.instance.getPresetChoices(), [
+		{ id: 1, label: '1: Warm' },
+		{ id: 4, label: '4: Party' },
+	])
+})
+
+test('brightness is reported as a percentage too', async () => {
+	const t = await connect(await fakeWled())
+	assert.equal(t.variables.brightness, 128)
+	assert.equal(t.variables.brightness_percent, 50)
+	assert.equal(t.variables.segment_1_brightness_percent, 100)
+	// The lowest brightness is still on, so it must not read as 0%
+	assert.equal(t.variables.segment_2_brightness_percent, 1)
+	for (const id of ['brightness_percent', 'segment_1_brightness_percent', 'segment_2_brightness_percent']) {
+		assert.ok(t.variableDefinitions[id], id)
+	}
+})
+
+test('every whole percentage reads back as the same percentage', async () => {
+	const wled = await fakeWled()
+	const t = await connect(wled)
+	for (let targetPercent = 0; targetPercent <= 100; targetPercent++) {
+		await t.actions.setBrightness.callback({ options: { ...defaults, targetPercent } })
+	}
+	await waitFor(() => wled.received.length === 101, 'all commands')
+	assert.equal(wled.received[0].bri, 0)
+	assert.equal(wled.received[1].bri, 3)
+	assert.equal(wled.received[100].bri, 255)
+	wled.received.forEach(({ bri }, percent) => {
+		t.instance.messageReceivedFromWebSocket(JSON.stringify({ state: { ...wled.message.state, bri } }))
+		assert.equal(t.variables.brightness_percent, percent)
+	})
+	assert.deepEqual(await t.run('setBrightness', { ...defaults, targetPercent: 0.1 }), { bri: 1 })
+})
+
+test('brightness can be changed by a percentage', async () => {
+	const t = await connect(await fakeWled())
+	const step = { ...defaults, targetPercent: 5 }
+	assert.deepEqual(await t.run('setBrightness', { ...step, mode: 'inc' }), { bri: '1~255~13' })
+	assert.deepEqual(await t.run('setBrightness', { ...step, mode: 'dec' }), { bri: '1~255~-13' })
+	assert.deepEqual(await t.run('setBrightness', { ...step, mode: 'dec', allowOff: true }), { bri: '0~255~-13' })
+})
+
+test('brightness can still use the 0-255 range', async () => {
+	const t = await connect(await fakeWled())
+	const raw = { ...defaults, unit: 'raw', targetBrightness: 10 }
+	assert.deepEqual(await t.run('setBrightness', raw), { bri: 10 })
+	assert.deepEqual(await t.run('setBrightness', { ...raw, mode: 'dec' }), { bri: '1~255~-10' })
+})
+
+test('segment brightness goes to the segment id, not its position', async () => {
+	const t = await connect(await fakeWled())
+	const options = { ...defaults, selectedSegment: 1 }
+	assert.deepEqual(await t.run('setSegBrightness', options), { seg: { id: 2, bri: 128 } })
+})
+
+test('an invalid percentage or a step of 0 sends nothing', async () => {
+	const wled = await fakeWled()
+	const t = await connect(wled)
+	await t.actions.setBrightness.callback({ options: { ...defaults, targetPercent: 'abc' } })
+	await t.actions.setBrightness.callback({ options: { ...defaults, targetPercent: 0, mode: 'inc' } })
+	await sleep(50)
+	assert.deepEqual(wled.received, [])
+	assert.match(t.logs.at(-1).message, /Invalid brightness "abc"/)
+})
+
+// Run every upgrade script in order, as Companion does for a connection from an old version
+function upgrade(actions) {
+	for (const script of UpgradeScripts) script({}, { config: null, actions, feedbacks: [] })
+	return actions
+}
+const value = (v) => ({ isExpression: false, value: v })
+const plain = (options) => Object.fromEntries(Object.entries(options).map(([id, option]) => [id, option.value]))
+
+test('saved brightness actions keep their 0-255 value', async () => {
+	const t = await connect(await fakeWled())
+	const actions = upgrade([
+		{ actionId: 'setBrightness', options: { targetBrightness: value(200) } },
+		{ actionId: 'setSegBrightness', options: { selectedSegment: value(0), targetBrightness: value(80) } },
+		{ actionId: 'setBrightness', options: { mode: value('dec'), targetBrightness: value(9), allowOff: value(true) } },
+	])
+	assert.deepEqual(await t.run('setBrightness', plain(actions[0].options)), { bri: 200 })
+	assert.deepEqual(await t.run('setSegBrightness', plain(actions[1].options)), { seg: { id: 0, bri: 80 } })
+	assert.deepEqual(await t.run('setBrightness', plain(actions[2].options)), { bri: '0~255~-9' })
+})
+
+test('upgrading leaves percentage and expression values alone', () => {
+	const percent = Object.fromEntries(Object.entries(defaults).map(([id, v]) => [id, value(v)]))
+	assert.deepEqual(upgrade([{ actionId: 'setBrightness', options: { ...percent } }])[0].options, percent)
+	const expression = { isExpression: true, value: '$(internal:custom_level)' }
+	const [action] = upgrade([{ actionId: 'setBrightness', options: { targetBrightness: expression } }])
+	assert.deepEqual(action.options.targetBrightness, expression)
+	assert.equal(action.options.unit.value, 'raw')
+})
+
+test('ready-made buttons give every option their actions need', async () => {
+	const t = await connect(await fakeWled())
+	for (const [id, preset] of Object.entries(t.presets)) {
+		for (const { actionId, options } of preset.steps.flatMap((step) => Object.values(step).flat())) {
+			const expected = t.actions[actionId].options.map((option) => option.id).sort()
+			assert.deepEqual(Object.keys(options).sort(), expected, `${id}: ${actionId}`)
+		}
+	}
+})
