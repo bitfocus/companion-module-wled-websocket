@@ -103,4 +103,24 @@ export const upgradeScripts = [
 
 		return result
 	},
+
+	// Set Brightness / Set Segment Brightness: actions saved before the Unit option existed use WLED's 0-255 range
+	function (context, props) {
+		const result = {
+			updatedConfig: null,
+			updatedActions: [],
+			updatedFeedbacks: [],
+		}
+
+		for (const action of props.actions) {
+			if (action.actionId !== 'setBrightness' && action.actionId !== 'setSegBrightness') continue
+			if (action.options.unit !== undefined) continue
+
+			action.options.unit = { isExpression: false, value: 'raw' }
+			action.options.targetPercent = { isExpression: false, value: 50 }
+			result.updatedActions.push(action)
+		}
+
+		return result
+	},
 ]

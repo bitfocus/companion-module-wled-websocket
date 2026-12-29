@@ -128,7 +128,9 @@ export function setupFeedbacks(instance) {
 				},
 			],
 			callback: (feedback) => {
-				return instance.state?.ps === Number(feedback.options.preset)
+				// A running playlist reports its current entry as the preset, and itself as the playlist
+				const preset = Number(feedback.options.preset)
+				return instance.state?.ps === preset || (preset > 0 && instance.state?.pl === preset)
 			},
 		},
 		playlistRunning: {
