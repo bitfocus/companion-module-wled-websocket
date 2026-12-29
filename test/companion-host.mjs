@@ -16,7 +16,9 @@ const imported = await import(pathToFileURL(path.resolve(root, entry)).href)
 
 /** The module class, with anything else the entrypoint exports attached to it */
 export const Module = imported.default
-export const upgradeScripts = imported.UpgradeScripts ?? Module.UpgradeScripts ?? []
+// Companion only looks for this export, and runs no upgrade scripts if it is missing
+export const upgradeScripts = imported.UpgradeScripts
+assert.ok(Array.isArray(upgradeScripts), `${entry} does not export UpgradeScripts`)
 const apiVersion = readJson('node_modules/@companion-module/base/package.json').version
 
 const logs = []
@@ -75,7 +77,8 @@ function parseOptions(definition, options, expressions = {}) {
 			continue
 		}
 		let value = options[field.id]?.value
-		if (options[field.id]?.isExpression) {
+		// Without expression support, Companion uses the text of a saved expression as the value
+		if (options[field.id]?.isExpression && !field.disableAutoExpression) {
 			assert.ok(value in expressions, `The test gives no result for the expression ${value}`)
 			value = expressions[value]
 		}

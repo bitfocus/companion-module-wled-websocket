@@ -270,8 +270,7 @@ export function setupPresets(instance) {
 		presets[`color_${color.id}`] = {
 			type: 'simple',
 			name: `Color: ${color.name}`,
-			style: style(color.name, color.color),
-			previewStyle: { color: color.id === 'white' || color.id === 'warm_white' ? black : white },
+			style: { ...style(color.name, color.color), color: ['white', 'warm_white'].includes(color.id) ? black : white },
 			steps: [
 				{
 					down: [

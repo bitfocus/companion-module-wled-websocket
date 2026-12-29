@@ -1,6 +1,6 @@
 import { InstanceBase, InstanceStatus } from '@companion-module/base'
 import WebSocket from 'ws'
-import { upgradeScripts } from './upgrade.js'
+import { upgradeScripts } from './upgrades.js'
 import { setupActions } from './actions.js'
 import { setupFeedbacks } from './feedbacks.js'
 import { setupVariables, parseWLEDVariables } from './variables.js'

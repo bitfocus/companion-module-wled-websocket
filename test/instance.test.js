@@ -228,6 +228,12 @@ async function startSaved(config = {}, upgradeIndex) {
 	return { check, t, wled }
 }
 
+test('color buttons have text that shows on their color', async () => {
+	const t = await connect(await fakeWled())
+	for (const id of ['color_white', 'color_warm_white']) assert.equal(t.presets[id].style.color, 0x000000, id)
+	assert.equal(t.presets.color_red.style.color, 0xffffff)
+})
+
 test('Companion accepts every default and preset', async () => {
 	const { t } = await startSaved({ polling: false, interval: 1000 })
 	await assertDefinitionsAreValid(t)
