@@ -70,6 +70,8 @@ export default class WLEDInstance extends InstanceBase {
 		// True once WLED reports a version that can step the brightness within limits
 		this.supportsStepLimits = false
 		this.expected = new Map()
+		this.lastPreset = undefined
+		this.commandSentAt = 0
 
 		this.initActions()
 		this.initFeedbacks()
@@ -217,16 +219,29 @@ export default class WLEDInstance extends InstanceBase {
 		return expected && Date.now() < expected.until ? expected.value : reported
 	}
 
-	// Loading a preset can also turn the lights on
-	presetRequested(preset) {
-		this.expect('preset', preset)
-		this.expect('on', true)
+	get latestIsOn() {
+		return this.latest('on', this.latest('preset on', this.isOn))
 	}
 
-	// The preset or playlist that was loaded. While a playlist runs, WLED reports its current entry in
-	// "ps" and the playlist's own number in "pl".
-	get activePreset() {
-		return this.state?.pl > 0 ? this.state.pl : (this.state?.ps ?? -1)
+	loadPreset(preset) {
+		// WLED ignores a request for the preset it is already showing, even when a playlist chose it.
+		// Stopping the playlist leaves the lights on that preset.
+		const { ps, pl } = this.state ?? {}
+		const stopPlaylist = pl > 0 && preset === ps && this.latest('preset', pl) === pl
+		// Loading a preset can change everything else, and turn the lights on
+		this.expected.clear()
+		this.expect('preset', preset)
+		this.expect('preset on', true)
+		this.lastPreset = preset
+		if (stopPlaylist) this.stopPlaylist()
+		else this.send({ ps: preset })
+	}
+
+	stopPlaylist() {
+		// WLED unloads a running playlist when a segment's effect is set outside a preset; "~0" keeps the
+		// current effect. The segment has to be given by id: WLED ignores this in the {"seg":{...}} form
+		// WLED doesn't send the new state when a playlist stops, so ask for it with "v"
+		this.send({ seg: [{ id: this.state?.mainseg ?? 0, fx: '~0' }], v: true })
 	}
 
 	send(payload) {
@@ -236,6 +251,8 @@ export default class WLEDInstance extends InstanceBase {
 			return
 		}
 		this.ws.send(JSON.stringify(payload))
+		// Polling only asks for the state, with nothing but "v"
+		if (Object.keys(payload).some((key) => key !== 'v')) this.commandSentAt = Date.now()
 	}
 
 	async fetchJson(path) {
@@ -310,6 +327,14 @@ export default class WLEDInstance extends InstanceBase {
 		this.isOn = data.on
 		this.lor = data.lor
 		this.brightness = data.bri
+		// While a playlist runs, WLED reports its current entry in "ps" and the playlist's own number in
+		// "pl". After a manual change "ps" is -1, so remember the last one to step from.
+		const active = data.pl > 0 ? data.pl : data.ps
+		if (active > 0) this.lastPreset = active
+		if (active === this.expected.get('preset')?.value) {
+			this.expected.delete('preset')
+			this.expected.delete('preset on')
+		}
 		const segments = Array.isArray(data.seg) ? data.seg : []
 		// Segment names appear in the Segment dropdowns, so rebuild them when a name changes too
 		const segmentNames = segments.map((segment) => segment.n ?? '').join('\n')
@@ -330,7 +355,8 @@ export default class WLEDInstance extends InstanceBase {
 		const [major, minor, patch] = String(data.ver ?? '')
 			.split(/[^0-9]+/)
 			.map(Number)
-		this.supportsStepLimits = major > 0 || minor > 15 || (minor === 15 && patch >= 1)
+		// WLED went from 0.15 to 16. Forks numbered in between are based on older versions.
+		this.supportsStepLimits = major >= 16 || (major === 0 && (minor > 15 || (minor === 15 && patch >= 1)))
 		// fs.pmt is the time the presets were last modified, so reload the names when it changes
 		const presetsModified = data.fs?.pmt
 		if (presetsModified !== this.presetsModified) {
@@ -352,7 +378,11 @@ export default class WLEDInstance extends InstanceBase {
 			// It isn't sent again, because WLED gives the same answer when only its reply failed.
 			this.expected.clear()
 			const reason = msgValue.error === 3 ? 'WLED was busy' : `WLED reported error ${msgValue.error}`
-			this.log('warn', `${reason}, so the last command may not have been carried out`)
+			if (Date.now() - this.commandSentAt < EXPECTED_FOR) {
+				this.log('warn', `${reason}, so a command may not have been carried out`)
+			} else {
+				this.log('debug', `${reason}, so a state update may be missing`)
+			}
 		}
 		if (msgValue.state != null) {
 			this.parseWLEDState(msgValue.state)

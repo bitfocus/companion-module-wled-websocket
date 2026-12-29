@@ -216,6 +216,7 @@ test('WLED versions without step limits get the resulting brightness', async () 
 		['0.14.4', false],
 		['0.15.0', false],
 		['0.15.0-b7', false],
+		['14.7.0', false],
 		['0.15.1', true],
 		['0.16.0-alpha', true],
 		['16.0.1', true],
@@ -232,6 +233,33 @@ test('WLED versions without step limits get the resulting brightness', async () 
 		assert.deepEqual(await t.run('setBrightness', dim), { bri: 1 })
 		assert.deepEqual(await t.run('setSegBrightness', { ...dim, selectedSegment: 0 }), { seg: { id: 0, bri: 205 } })
 	}
+})
+
+test('quick brightness changes start from the right level on older WLED versions', async () => {
+	const wled = await fakeWled()
+	wled.message.info.ver = '0.15.0'
+	Object.assign(wled.message.state.seg[0], { on: false, bri: 128 })
+	const t = await connect(wled)
+	const step = { ...defaults, unit: 'raw', targetBrightness: 13, selectedSegment: 0 }
+	// A segment that is off keeps its brightness, and increasing it continues from there
+	await t.run('setSegBrightness', { ...step, mode: 'inc' })
+	assert.deepEqual(await t.run('setSegBrightness', { ...step, mode: 'dec' }), { seg: { id: 0, bri: 128 } })
+	// A preset replaces a brightness that was set just before it
+	await t.run('setBrightness', { ...step, targetBrightness: 64 })
+	await t.run('loadPreset', { targetPreset: 4 })
+	report(t, wled, { bri: 255, ps: 4 })
+	assert.deepEqual(await t.run('setBrightness', { ...step, mode: 'dec' }), { bri: 242 })
+	// Turned off by setting 0, then on again, WLED returns to the brightness from before
+	await t.run('setBrightness', { ...step, targetBrightness: 0 })
+	await t.run('setState', { selectedState: 0 })
+	assert.deepEqual(await t.run('setBrightness', { ...step, mode: 'dec' }), { bri: 229 })
+	// A preset that turns the lights off
+	await t.run('loadPreset', { targetPreset: 1 })
+	report(t, wled, { on: false, ps: 1 })
+	const count = wled.received.length
+	await t.actions.setBrightness.callback({ options: { ...step, mode: 'dec' } })
+	await sleep(50)
+	assert.equal(wled.received.length, count)
 })
 
 test('dimming leaves lights that are off alone', async () => {
@@ -291,12 +319,28 @@ test('stepping through presets keeps up with quick presses and gets past a playl
 	const active = (preset) => t.feedbacks.presetActive.callback({ options: { preset } })
 	assert.deepEqual([1, 2, 4].map(active), [true, false, true])
 	assert.deepEqual(await t.run('cyclePreset', next), { ps: 5 })
+	// WLED ignores a request for the entry the playlist is showing, so the playlist is stopped instead
+	const stop = { seg: [{ id: 0, fx: '~0' }], v: true }
+	t.instance.expected.clear()
+	report(t, wled, { ps: 2, pl: 4 })
+	assert.deepEqual(await t.run('cyclePreset', { ...next, direction: 'previous' }), stop)
+	report(t, wled, { ps: 2, pl: 4 })
+	assert.deepEqual(await t.run('playlistControl', { command: 'stop' }), stop)
+	// Changing something by hand makes WLED report no preset, but stepping continues from the last one
+	t.instance.expected.clear()
+	report(t, wled, { ps: 4, pl: -1 })
+	report(t, wled, { ps: -1 })
+	assert.deepEqual(await t.run('cyclePreset', next), { ps: 5 })
 })
 
 test('a command that may not have been carried out is logged', async () => {
 	const wled = await fakeWled()
 	const t = await connect(wled)
 	const warnings = () => t.logs.filter((entry) => entry.level === 'warn').map((entry) => entry.message)
+	wled.sockets.at(-1).send('{"error":3}')
+	await waitFor(() => t.logs.some((entry) => /state update may be missing/.test(entry.message)), 'the debug message')
+	assert.equal(warnings().length, 0)
+	await t.run('setState', { selectedState: 0 })
 	wled.sockets.at(-1).send('{"error":3}')
 	await waitFor(() => warnings().some((message) => message.includes('WLED was busy')), 'the warning')
 	await t.actions.setSegState.callback({ options: { selectedSegment: 7, selectedState: 0 } })

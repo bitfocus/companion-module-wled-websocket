@@ -79,23 +79,27 @@ function brightnessValue(instance, options, segment) {
 	if (percent && value > 0) value = Math.max(1, Math.round((value / 100) * 255))
 	const key = segment === undefined ? '' : `segment ${segment} `
 	const reported = segment === undefined ? instance.brightness : instance.getSegment(segment)?.bri
-	const isOn = instance.latest(`${key}on`, segment === undefined ? instance.isOn : instance.getSegment(segment)?.on)
+	const isOn =
+		segment === undefined ? instance.latestIsOn : instance.latest(`${key}on`, instance.getSegment(segment)?.on)
 	const current = instance.latest(`${key}bri`, reported) ?? 0
 	if (options.mode !== 'inc' && options.mode !== 'dec') {
-		instance.expect(`${key}bri`, value)
+		// WLED remembers the brightness from before it was set to 0, and returns to it when turned on
+		instance.expect(`${key}bri`, value || current)
 		instance.expect(`${key}on`, value > 0)
 		return value
 	}
 	if (!value) return undefined
 	if (options.mode === 'inc') {
-		instance.expect(`${key}bri`, Math.min(255, (isOn ? current : 0) + value))
+		// Turned off, the device counts from 0, but a segment counts from the brightness it had
+		const from = isOn || segment !== undefined ? current : 0
+		instance.expect(`${key}bri`, Math.min(255, from + value))
 		instance.expect(`${key}on`, true)
 		return `~${value}`
 	}
 	// WLED turns the lights on for any brightness above 0, so dimming lights that are off would light them
 	if (!isOn) return undefined
 	const target = Math.max(options.allowOff ? 0 : 1, current - value)
-	instance.expect(`${key}bri`, target)
+	instance.expect(`${key}bri`, target || current)
 	instance.expect(`${key}on`, target > 0)
 	if (options.allowOff) return `~-${value}`
 	// "min~max~step" makes WLED itself stop at 1. Before 0.15.1 WLED read that as "set to min" here,
@@ -139,7 +143,7 @@ export function setupActions(instance) {
 			],
 			callback: async (action) => {
 				const on = targetPowerState(action.options.selectedState)
-				instance.expect('on', on === 't' ? !instance.latest('on', instance.isOn) : on)
+				instance.expect('on', on === 't' ? !instance.latestIsOn : on)
 				instance.send({ on })
 			},
 		},
@@ -249,7 +253,7 @@ export function setupActions(instance) {
 				const key = `segment ${Number(action.options.selectedSegment)} white ${slot}`
 				const currentWhite = instance.latest(key, segment.col?.[slot]?.[3])
 				const newWhite = white ?? currentWhite
-				if (newWhite !== undefined) instance.expect(key, newWhite)
+				if (white !== undefined) instance.expect(key, white)
 				// WLED leaves a color alone when it is sent as an empty list, so only this slot changes
 				const col = Array.from({ length: slot }, () => [])
 				col.push([...splitColor(color), ...(newWhite === undefined ? [] : [newWhite])])
@@ -437,8 +441,7 @@ export function setupActions(instance) {
 					instance.log('warn', `Invalid preset "${action.options.targetPreset}", command not sent`)
 					return
 				}
-				instance.presetRequested(preset)
-				instance.send({ ps: preset })
+				instance.loadPreset(preset)
 			},
 		},
 		cyclePreset: {
@@ -501,7 +504,7 @@ export function setupActions(instance) {
 					return
 				}
 				// Step from the last requested preset, since WLED takes a moment to report it
-				const current = instance.latest('preset', instance.activePreset)
+				const current = instance.latest('preset', instance.lastPreset ?? -1)
 				let target
 				if (direction === 'random') {
 					const others = saved.filter((id) => id !== current)
@@ -512,8 +515,7 @@ export function setupActions(instance) {
 				} else {
 					target = saved.find((id) => id > current) ?? saved[0]
 				}
-				instance.presetRequested(target)
-				instance.send({ ps: target })
+				instance.loadPreset(target)
 			},
 		},
 		playlistControl: {
@@ -533,10 +535,7 @@ export function setupActions(instance) {
 			],
 			callback: async (action) => {
 				if (action.options.command === 'stop') {
-					// WLED unloads a running playlist when a segment's effect is set outside a preset; "~0" keeps the
-					// current effect. The segment has to be given by id: WLED ignores this in the {"seg":{...}} form
-					// WLED doesn't send the new state when a playlist stops, so ask for it with "v"
-					instance.send({ seg: [{ id: instance.state?.mainseg ?? 0, fx: '~0' }], v: true })
+					instance.stopPlaylist()
 				} else {
 					instance.send({ np: true, v: true })
 				}
