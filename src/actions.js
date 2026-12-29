@@ -69,20 +69,38 @@ const brightnessOptions = [
 	},
 ]
 
-// Builds the WLED brightness value. Relative changes use WLED's "min~max~step" syntax,
-// so the device clamps the result instead of us relying on possibly stale cached state.
-function brightnessValue(instance, options) {
+// Builds the WLED brightness value for the whole device, or for the segment at the given index.
+// Returns undefined when nothing should be sent.
+function brightnessValue(instance, options, segment) {
 	const percent = options.unit === 'percent'
 	let value = numberOption(instance, percent ? options.targetPercent : options.targetBrightness, 'brightness')
 	if (value === undefined) return undefined
 	// Anything above 0% is at least 1, so a very low percentage doesn't turn the lights off
 	if (percent && value > 0) value = Math.max(1, Math.round((value / 100) * 255))
-	if (options.mode === 'inc' || options.mode === 'dec') {
-		if (!value) return undefined
-		const min = options.mode === 'dec' && options.allowOff ? 0 : 1
-		return `${min}~255~${options.mode === 'dec' ? -value : value}`
+	const key = segment === undefined ? '' : `segment ${segment} `
+	const reported = segment === undefined ? instance.brightness : instance.getSegment(segment)?.bri
+	const isOn = instance.latest(`${key}on`, segment === undefined ? instance.isOn : instance.getSegment(segment)?.on)
+	const current = instance.latest(`${key}bri`, reported) ?? 0
+	if (options.mode !== 'inc' && options.mode !== 'dec') {
+		instance.expect(`${key}bri`, value)
+		instance.expect(`${key}on`, value > 0)
+		return value
 	}
-	return value
+	if (!value) return undefined
+	if (options.mode === 'inc') {
+		instance.expect(`${key}bri`, Math.min(255, (isOn ? current : 0) + value))
+		instance.expect(`${key}on`, true)
+		return `~${value}`
+	}
+	// WLED turns the lights on for any brightness above 0, so dimming lights that are off would light them
+	if (!isOn) return undefined
+	const target = Math.max(options.allowOff ? 0 : 1, current - value)
+	instance.expect(`${key}bri`, target)
+	instance.expect(`${key}on`, target > 0)
+	if (options.allowOff) return `~-${value}`
+	// "min~max~step" makes WLED itself stop at 1. Before 0.15.1 WLED read that as "set to min" here,
+	// so older versions get the resulting brightness instead.
+	return instance.supportsStepLimits ? `1~255~-${value}` : target
 }
 
 // Splits a color picker number (0xRRGGBB) into [r, g, b]
@@ -92,6 +110,15 @@ function splitColor(color) {
 }
 
 export function setupActions(instance) {
+	// The segment an action is for. Logs why nothing is sent when it doesn't exist.
+	const findSegment = (action) => {
+		const segment = instance.getSegment(action.options.selectedSegment)
+		if (!segment) {
+			instance.log('warn', `Segment ${action.options.selectedSegment} not found (0 is the first), command not sent`)
+		}
+		return segment
+	}
+
 	instance.setActionDefinitions({
 		setState: {
 			name: 'Turn On / Turn Off / Toggle',
@@ -111,9 +138,9 @@ export function setupActions(instance) {
 				},
 			],
 			callback: async (action) => {
-				instance.send({
-					on: targetPowerState(action.options.selectedState),
-				})
+				const on = targetPowerState(action.options.selectedState)
+				instance.expect('on', on === 't' ? !instance.latest('on', instance.isOn) : on)
+				instance.send({ on })
 			},
 		},
 		setSegState: {
@@ -135,13 +162,12 @@ export function setupActions(instance) {
 				},
 			],
 			callback: async (action) => {
-				if (!instance.getSegment(action.options.selectedSegment)) return
-				instance.send({
-					seg: {
-						id: instance.getSegmentId(action.options.selectedSegment),
-						on: targetPowerState(action.options.selectedState),
-					},
-				})
+				if (!findSegment(action)) return
+				const segment = Number(action.options.selectedSegment)
+				const on = targetPowerState(action.options.selectedState)
+				const key = `segment ${segment} on`
+				instance.expect(key, on === 't' ? !instance.latest(key, instance.getSegment(segment).on) : on)
+				instance.send({ seg: { id: instance.getSegmentId(segment), on } })
 			},
 		},
 		setBrightness: {
@@ -159,8 +185,8 @@ export function setupActions(instance) {
 			description: 'Set, increase or decrease the brightness of a segment',
 			options: [instance.getSegmentOption(), ...brightnessOptions],
 			callback: async (action) => {
-				if (!instance.getSegment(action.options.selectedSegment)) return
-				const bri = brightnessValue(instance, action.options)
+				if (!findSegment(action)) return
+				const bri = brightnessValue(instance, action.options, Number(action.options.selectedSegment))
 				if (bri === undefined) return
 				instance.send({
 					seg: {
@@ -214,18 +240,19 @@ export function setupActions(instance) {
 				},
 			],
 			callback: async (action) => {
-				const segment = instance.getSegment(action.options.selectedSegment)
+				const segment = findSegment(action)
 				if (!segment) return
 				const slot = Number(action.options.slot) || 0
-				// Copy the current colors so the cached state isn't changed before WLED confirms it,
-				// and keep the other slots (and the white channel, unless it is being set) as they are
-				const col = (segment.col ?? []).map((color) => (Array.isArray(color) ? [...color] : color))
-				while (col.length <= slot) col.push([0, 0, 0])
-				const current = Array.isArray(col[slot]) ? col[slot] : []
 				const color = numberOption(instance, action.options.color, 'color')
 				const white = action.options.setWhite ? numberOption(instance, action.options.white, 'white') : undefined
 				if (color === undefined || (action.options.setWhite && white === undefined)) return
-				col[slot] = [...splitColor(color), ...(action.options.setWhite ? [white] : current.slice(3))]
+				const key = `segment ${Number(action.options.selectedSegment)} white ${slot}`
+				const currentWhite = instance.latest(key, segment.col?.[slot]?.[3])
+				const newWhite = white ?? currentWhite
+				if (newWhite !== undefined) instance.expect(key, newWhite)
+				// WLED leaves a color alone when it is sent as an empty list, so only this slot changes
+				const col = Array.from({ length: slot }, () => [])
+				col.push([...splitColor(color), ...(newWhite === undefined ? [] : [newWhite])])
 				instance.send({
 					seg: {
 						id: instance.getSegmentId(action.options.selectedSegment),
@@ -285,7 +312,7 @@ export function setupActions(instance) {
 				},
 			],
 			callback: async (action) => {
-				if (!instance.getSegment(action.options.selectedSegment)) return
+				if (!findSegment(action)) return
 				const value = numberOption(instance, action.options.targetParamValue, 'parameter value')
 				if (value === undefined) return
 				// Older saved actions may have a mode of 0, which means "Set to value"
@@ -343,7 +370,7 @@ export function setupActions(instance) {
 				},
 			],
 			callback: async (action) => {
-				if (!instance.getSegment(action.options.selectedSegment)) return
+				if (!findSegment(action)) return
 				instance.send({
 					seg: {
 						id: instance.getSegmentId(action.options.selectedSegment),
@@ -374,7 +401,7 @@ export function setupActions(instance) {
 				},
 			],
 			callback: async (action) => {
-				if (!instance.getSegment(action.options.selectedSegment)) return
+				if (!findSegment(action)) return
 				instance.send({
 					seg: {
 						id: instance.getSegmentId(action.options.selectedSegment),
@@ -410,6 +437,7 @@ export function setupActions(instance) {
 					instance.log('warn', `Invalid preset "${action.options.targetPreset}", command not sent`)
 					return
 				}
+				instance.presetRequested(preset)
 				instance.send({ ps: preset })
 			},
 		},
@@ -472,7 +500,8 @@ export function setupActions(instance) {
 					instance.send({ ps: first === last ? first : `${first}~${last}${suffix}` })
 					return
 				}
-				const current = instance.state?.ps ?? -1
+				// Step from the last requested preset, since WLED takes a moment to report it
+				const current = instance.latest('preset', instance.activePreset)
 				let target
 				if (direction === 'random') {
 					const others = saved.filter((id) => id !== current)
@@ -483,6 +512,7 @@ export function setupActions(instance) {
 				} else {
 					target = saved.find((id) => id > current) ?? saved[0]
 				}
+				instance.presetRequested(target)
 				instance.send({ ps: target })
 			},
 		},
@@ -638,7 +668,7 @@ export function setupActions(instance) {
 				},
 			],
 			callback: async (action) => {
-				if (!instance.getSegment(action.options.selectedSegment)) return
+				if (!findSegment(action)) return
 				instance.send({
 					seg: {
 						id: instance.getSegmentId(action.options.selectedSegment),
@@ -664,7 +694,7 @@ export function setupActions(instance) {
 				},
 			],
 			callback: async (action) => {
-				if (!instance.getSegment(action.options.selectedSegment)) return
+				if (!findSegment(action)) return
 				const cct = numberOption(instance, action.options.cct, 'color temperature')
 				if (cct === undefined) return
 				instance.send({

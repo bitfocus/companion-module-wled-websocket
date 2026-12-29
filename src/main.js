@@ -14,6 +14,9 @@ const HEARTBEAT_MAX_MISSED = 3
 const HTTP_TIMEOUT = 5000
 // Give up on a connection attempt that gets no answer after this long, so a new one is made
 const CONNECT_TIMEOUT = 10000
+// How long to go by what was last sent, while WLED hasn't reported the result yet. WLED sends state
+// updates at most once per second.
+const EXPECTED_FOR = 2000
 
 export const UpgradeScripts = upgradeScripts
 
@@ -64,6 +67,9 @@ export default class WLEDInstance extends InstanceBase {
 		this.presets = {}
 		this.playlists = new Set()
 		this.presetsModified = undefined
+		// True once WLED reports a version that can step the brightness within limits
+		this.supportsStepLimits = false
+		this.expected = new Map()
 
 		this.initActions()
 		this.initFeedbacks()
@@ -200,8 +206,32 @@ export default class WLEDInstance extends InstanceBase {
 			.replace(/\/+$/, '')
 	}
 
+	// Remember a value that was just sent, so the next press doesn't work from an outdated one
+	expect(key, value) {
+		this.expected.set(key, { value, until: Date.now() + EXPECTED_FOR })
+	}
+
+	// The value last sent, if that was a moment ago, otherwise the one WLED reported
+	latest(key, reported) {
+		const expected = this.expected.get(key)
+		return expected && Date.now() < expected.until ? expected.value : reported
+	}
+
+	// Loading a preset can also turn the lights on
+	presetRequested(preset) {
+		this.expect('preset', preset)
+		this.expect('on', true)
+	}
+
+	// The preset or playlist that was loaded. While a playlist runs, WLED reports its current entry in
+	// "ps" and the playlist's own number in "pl".
+	get activePreset() {
+		return this.state?.pl > 0 ? this.state.pl : (this.state?.ps ?? -1)
+	}
+
 	send(payload) {
 		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+			this.expected.clear()
 			this.log('warn', 'Not connected to WLED, command not sent')
 			return
 		}
@@ -297,6 +327,10 @@ export default class WLEDInstance extends InstanceBase {
 	}
 
 	parseWLEDInfo(data) {
+		const [major, minor, patch] = String(data.ver ?? '')
+			.split(/[^0-9]+/)
+			.map(Number)
+		this.supportsStepLimits = major > 0 || minor > 15 || (minor === 15 && patch >= 1)
 		// fs.pmt is the time the presets were last modified, so reload the names when it changes
 		const presetsModified = data.fs?.pmt
 		if (presetsModified !== this.presetsModified) {
@@ -313,6 +347,13 @@ export default class WLEDInstance extends InstanceBase {
 			return
 		}
 		if (msgValue === null || typeof msgValue !== 'object') return
+		if (msgValue.error !== undefined && msgValue.state == null) {
+			// WLED drops a command that arrives while it is busy, for example answering an HTTP request.
+			// It isn't sent again, because WLED gives the same answer when only its reply failed.
+			this.expected.clear()
+			const reason = msgValue.error === 3 ? 'WLED was busy' : `WLED reported error ${msgValue.error}`
+			this.log('warn', `${reason}, so the last command may not have been carried out`)
+		}
 		if (msgValue.state != null) {
 			this.parseWLEDState(msgValue.state)
 		}

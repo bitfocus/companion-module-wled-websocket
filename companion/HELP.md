@@ -33,7 +33,7 @@ Segments are listed by their WLED name when they have one. When you use an expre
 
 Brightness can be given as a percentage or as WLED's own 0-255 value: choose which with the **Unit** option. Buttons made before this option existed keep using 0-255.
 
-Increasing and decreasing brightness stops at 1 so the lights stay on, unless "Allow dimming to off" is checked. On a rotary encoder, use Increase on the right turn and Decrease on the left turn.
+Increasing and decreasing brightness stops at 1 so the lights stay on, unless "Allow dimming to off" is checked. Decreasing does nothing while the lights are off. On a rotary encoder, use Increase on the right turn and Decrease on the left turn.
 
 Effect, palette and preset names are loaded from the WLED over HTTP when the module connects. Preset names reload automatically when presets are saved on the WLED.
 
@@ -60,7 +60,7 @@ The preset and segment buttons follow the WLED: when you save, rename or delete 
 - Get the effect parameters for individual segments
 - Get the color for individual segments
 - Whether a segment is running a given effect
-- Whether a given preset is active
+- Whether a given preset is active (a playlist's preset stays active while the playlist runs)
 - Whether a playlist (any, or a given one) is running
 - Whether the night light is on
 - Whether a segment's freeze, reverse or mirror option is on

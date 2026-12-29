@@ -146,9 +146,9 @@ test('every whole percentage reads back as the same percentage', async () => {
 test('brightness can be changed by a percentage', async () => {
 	const t = await connect(await fakeWled())
 	const step = { ...defaults, targetPercent: 5 }
-	assert.deepEqual(await t.run('setBrightness', { ...step, mode: 'inc' }), { bri: '1~255~13' })
+	assert.deepEqual(await t.run('setBrightness', { ...step, mode: 'inc' }), { bri: '~13' })
 	assert.deepEqual(await t.run('setBrightness', { ...step, mode: 'dec' }), { bri: '1~255~-13' })
-	assert.deepEqual(await t.run('setBrightness', { ...step, mode: 'dec', allowOff: true }), { bri: '0~255~-13' })
+	assert.deepEqual(await t.run('setBrightness', { ...step, mode: 'dec', allowOff: true }), { bri: '~-13' })
 })
 
 test('brightness can still use the 0-255 range', async () => {
@@ -191,7 +191,7 @@ test('saved brightness actions keep their 0-255 value', async () => {
 	])
 	assert.deepEqual(await t.run('setBrightness', plain(actions[0].options)), { bri: 200 })
 	assert.deepEqual(await t.run('setSegBrightness', plain(actions[1].options)), { seg: { id: 0, bri: 80 } })
-	assert.deepEqual(await t.run('setBrightness', plain(actions[2].options)), { bri: '0~255~-9' })
+	assert.deepEqual(await t.run('setBrightness', plain(actions[2].options)), { bri: '~-9' })
 })
 
 test('upgrading leaves percentage and expression values alone', () => {
@@ -201,6 +201,106 @@ test('upgrading leaves percentage and expression values alone', () => {
 	const [action] = upgrade([{ actionId: 'setBrightness', options: { targetBrightness: expression } }])
 	assert.deepEqual(action.options.targetBrightness, expression)
 	assert.equal(action.options.unit.value, 'raw')
+})
+
+// Send the module a changed state, as WLED does
+function report(t, wled, state, info) {
+	Object.assign(wled.message.state, state)
+	Object.assign(wled.message.info, info)
+	t.instance.messageReceivedFromWebSocket(JSON.stringify(wled.message))
+}
+
+test('WLED versions without step limits get the resulting brightness', async () => {
+	const dim = { ...defaults, mode: 'dec', unit: 'raw', targetBrightness: 50 }
+	for (const [ver, limits] of [
+		['0.14.4', false],
+		['0.15.0', false],
+		['0.15.0-b7', false],
+		['0.15.1', true],
+		['0.16.0-alpha', true],
+		['16.0.1', true],
+		[undefined, false],
+	]) {
+		const wled = await fakeWled()
+		wled.message.info.ver = ver
+		const t = await connect(wled)
+		assert.equal(t.instance.supportsStepLimits, limits, `version ${ver}`)
+		if (limits) continue
+		// Quick presses continue from the last one, before WLED reports the new brightness
+		for (const bri of [78, 28, 1, 1]) assert.deepEqual(await t.run('setBrightness', dim), { bri })
+		assert.deepEqual(await t.run('setBrightness', { ...dim, mode: 'inc' }), { bri: '~50' })
+		assert.deepEqual(await t.run('setBrightness', dim), { bri: 1 })
+		assert.deepEqual(await t.run('setSegBrightness', { ...dim, selectedSegment: 0 }), { seg: { id: 0, bri: 205 } })
+	}
+})
+
+test('dimming leaves lights that are off alone', async () => {
+	const wled = await fakeWled()
+	const t = await connect(wled)
+	const dim = { ...defaults, mode: 'dec', targetPercent: 5, selectedSegment: 0 }
+	const sends = async (id, options) => {
+		const count = wled.received.length
+		await t.actions[id].callback({ options })
+		await sleep(50)
+		return wled.received.length - count
+	}
+	wled.message.state.seg[0].on = false
+	report(t, wled, { on: false })
+	assert.equal(await sends('setBrightness', dim), 0)
+	assert.equal(await sends('setSegBrightness', dim), 0)
+	// Turning the lights on and dimming them from one button still works
+	assert.equal(await sends('setState', { selectedState: 0 }), 1)
+	assert.equal(await sends('setBrightness', dim), 1)
+	assert.equal(await sends('setSegState', { selectedState: 2, selectedSegment: 0 }), 1)
+	assert.equal(await sends('setSegBrightness', dim), 1)
+	assert.equal(await sends('setState', { selectedState: 2 }), 1)
+	assert.equal(await sends('setBrightness', dim), 0)
+})
+
+test('setting one color leaves the others alone', async () => {
+	const wled = await fakeWled()
+	wled.message.state.seg[0].col = [
+		[255, 0, 0, 9],
+		[1, 2, 3, 4],
+		[5, 6, 7, 8],
+	]
+	const t = await connect(wled)
+	const color = { selectedSegment: 0, slot: 0, color: 0x00ff00, setWhite: false, white: 0 }
+	assert.deepEqual((await t.run('setSegColor', color)).seg.col, [[0, 255, 0, 9]])
+	assert.deepEqual((await t.run('setSegColor', { ...color, slot: 1, color: 0x0000ff })).seg.col, [[], [0, 0, 255, 4]])
+	assert.deepEqual((await t.run('setSegColor', { ...color, slot: 2, setWhite: true, white: 200 })).seg.col, [
+		[],
+		[],
+		[0, 255, 0, 200],
+	])
+	// The white level that was just set is kept, even before WLED reports it
+	assert.deepEqual((await t.run('setSegColor', { ...color, slot: 2 })).seg.col[2], [0, 255, 0, 200])
+})
+
+test('stepping through presets keeps up with quick presses and gets past a playlist', async () => {
+	const wled = await fakeWled()
+	const t = await connect(wled)
+	t.instance.presets = { 1: 'One', 2: 'Two', 4: 'List', 5: 'Five' }
+	const next = { direction: 'next', first: 1, last: 10 }
+	for (const ps of [2, 4, 5, 1]) assert.deepEqual(await t.run('cyclePreset', next), { ps })
+	assert.deepEqual(await t.run('loadPreset', { targetPreset: 4 }), { ps: 4 })
+	assert.deepEqual(await t.run('cyclePreset', { ...next, direction: 'previous' }), { ps: 2 })
+	// Playlist 4 is running and playing preset 1
+	t.instance.expected.clear()
+	report(t, wled, { ps: 1, pl: 4 })
+	const active = (preset) => t.feedbacks.presetActive.callback({ options: { preset } })
+	assert.deepEqual([1, 2, 4].map(active), [true, false, true])
+	assert.deepEqual(await t.run('cyclePreset', next), { ps: 5 })
+})
+
+test('a command that may not have been carried out is logged', async () => {
+	const wled = await fakeWled()
+	const t = await connect(wled)
+	const warnings = () => t.logs.filter((entry) => entry.level === 'warn').map((entry) => entry.message)
+	wled.sockets.at(-1).send('{"error":3}')
+	await waitFor(() => warnings().some((message) => message.includes('WLED was busy')), 'the warning')
+	await t.actions.setSegState.callback({ options: { selectedSegment: 7, selectedState: 0 } })
+	assert.match(warnings().at(-1), /Segment 7 not found/)
 })
 
 test('ready-made buttons give every option their actions need', async () => {
@@ -252,7 +352,7 @@ test('buttons saved by older versions do the same as before in Companion', async
 	await saved('setBrightness', { targetBrightness: 200 }, { bri: 200 })
 	await saved('setSegBrightness', { selectedSegment: 0, targetBrightness: 80 }, { seg: { id: 0, bri: 80 } })
 	const step = { mode: 'dec', targetBrightness: 9, allowOff: true }
-	await saved('setBrightness', step, { bri: '0~255~-9' }, { upgradeIndex: 3 })
+	await saved('setBrightness', step, { bri: '~-9' }, { upgradeIndex: 3 })
 	const level = { isExpression: true, value: '$(custom:level)' }
 	await saved('setBrightness', { targetBrightness: level }, { bri: 64 }, { expressions: { [level.value]: 64 } })
 	const color = { selectedSegment: 0, red: 255, green: 128, blue: 0 }
