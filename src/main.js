@@ -71,6 +71,7 @@ export default class WLEDInstance extends InstanceBase {
 		this.supportsStepLimits = false
 		this.expected = new Map()
 		this.lastPreset = undefined
+		this.presetBefore = undefined
 		this.commandSentAt = 0
 
 		this.initActions()
@@ -219,6 +220,12 @@ export default class WLEDInstance extends InstanceBase {
 		return expected && Date.now() < expected.until ? expected.value : reported
 	}
 
+	// Go by what WLED reports again, because a command wasn't carried out
+	forgetExpected() {
+		if (this.latest('preset') !== undefined) this.lastPreset = this.presetBefore
+		this.expected.clear()
+	}
+
 	get latestIsOn() {
 		return this.latest('on', this.latest('preset on', this.isOn))
 	}
@@ -228,10 +235,12 @@ export default class WLEDInstance extends InstanceBase {
 		// Stopping the playlist leaves the lights on that preset.
 		const { ps, pl } = this.state ?? {}
 		const stopPlaylist = pl > 0 && preset === ps && this.latest('preset', pl) === pl
-		// Loading a preset can change everything else, and turn the lights on
+		if (this.latest('preset') === undefined) this.presetBefore = this.lastPreset
+		// Loading a preset can change everything else, and turn the lights on. Loading the one WLED
+		// last reported keeps them as they were, because that preset may be one that turns them off.
 		this.expected.clear()
 		this.expect('preset', preset)
-		this.expect('preset on', true)
+		this.expect('preset on', preset === ps ? this.isOn : true)
 		this.lastPreset = preset
 		if (stopPlaylist) this.stopPlaylist()
 		else this.send({ ps: preset })
@@ -246,7 +255,7 @@ export default class WLEDInstance extends InstanceBase {
 
 	send(payload) {
 		if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
-			this.expected.clear()
+			this.forgetExpected()
 			this.log('warn', 'Not connected to WLED, command not sent')
 			return
 		}
@@ -330,7 +339,7 @@ export default class WLEDInstance extends InstanceBase {
 		// While a playlist runs, WLED reports its current entry in "ps" and the playlist's own number in
 		// "pl". After a manual change "ps" is -1, so remember the last one to step from.
 		const active = data.pl > 0 ? data.pl : data.ps
-		if (active > 0) this.lastPreset = active
+		if (active > 0) this.lastPreset = this.presetBefore = active
 		if (active === this.expected.get('preset')?.value) {
 			this.expected.delete('preset')
 			this.expected.delete('preset on')
@@ -376,7 +385,7 @@ export default class WLEDInstance extends InstanceBase {
 		if (msgValue.error !== undefined && msgValue.state == null) {
 			// WLED drops a command that arrives while it is busy, for example answering an HTTP request.
 			// It isn't sent again, because WLED gives the same answer when only its reply failed.
-			this.expected.clear()
+			this.forgetExpected()
 			const reason = msgValue.error === 3 ? 'WLED was busy' : `WLED reported error ${msgValue.error}`
 			if (Date.now() - this.commandSentAt < EXPECTED_FOR) {
 				this.log('warn', `${reason}, so a command may not have been carried out`)
