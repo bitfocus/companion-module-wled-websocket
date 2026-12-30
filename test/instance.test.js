@@ -260,6 +260,11 @@ test('quick brightness changes start from the right level on older WLED versions
 	await t.actions.setBrightness.callback({ options: { ...step, mode: 'dec' } })
 	await sleep(50)
 	assert.equal(wled.received.length, count)
+	// Loading that preset again leaves the lights off, so dimming still does nothing
+	await t.run('loadPreset', { targetPreset: 1 })
+	await t.actions.setBrightness.callback({ options: { ...step, mode: 'dec' } })
+	await sleep(50)
+	assert.equal(wled.received.length, count + 1)
 })
 
 test('dimming leaves lights that are off alone', async () => {
@@ -331,6 +336,33 @@ test('stepping through presets keeps up with quick presses and gets past a playl
 	report(t, wled, { ps: 4, pl: -1 })
 	report(t, wled, { ps: -1 })
 	assert.deepEqual(await t.run('cyclePreset', next), { ps: 5 })
+})
+
+test('stepping through presets continues from the right one after a dropped press', async () => {
+	const wled = await fakeWled()
+	const t = await connect(wled)
+	t.instance.presets = { 1: 'One', 2: 'Two', 3: 'Three', 4: 'Four' }
+	const next = { direction: 'next', first: 1, last: 10 }
+	const busy = () => t.instance.messageReceivedFromWebSocket('{"error":3}')
+	assert.deepEqual(await t.run('cyclePreset', next), { ps: 2 })
+	busy()
+	assert.deepEqual(await t.run('cyclePreset', next), { ps: 2 })
+	// WLED reports the first of two quick presses, then drops the second
+	assert.deepEqual(await t.run('cyclePreset', next), { ps: 3 })
+	report(t, wled, { ps: 2 })
+	busy()
+	assert.deepEqual(await t.run('cyclePreset', next), { ps: 3 })
+	report(t, wled, { ps: 3 })
+	// An error about something else changes nothing
+	busy()
+	assert.deepEqual(await t.run('cyclePreset', next), { ps: 4 })
+	report(t, wled, { ps: 4 })
+	// A press while disconnected isn't sent
+	const { ws } = t.instance
+	t.instance.ws = undefined
+	await t.actions.cyclePreset.callback({ options: next })
+	t.instance.ws = ws
+	assert.deepEqual(await t.run('cyclePreset', next), { ps: 1 })
 })
 
 test('a command that may not have been carried out is logged', async () => {
